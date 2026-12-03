@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+:root { color-scheme: dark; }
+html { scroll-behavior: smooth; }
+body {
+  background: #060810;
+  color: #e2e8f0;
+  min-height: 100vh;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.bg-aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.bg-aurora::before, .bg-aurora::after {
+  content: ""; position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%; filter: blur(90px); opacity: .22;
+  animation: drift 22s ease-in-out infinite alternate;
+}
+.bg-aurora::before { background: #22d3ee; top: -25vmax; left: -15vmax; }
+.bg-aurora::after { background: #a855f7; bottom: -30vmax; right: -20vmax; animation-delay: -11s; }
+@keyframes drift { from { transform: translate(0, 0) scale(1); } to { transform: translate(8vmax, 6vmax) scale(1.15); } }
+
+.glass { background: rgba(13, 18, 32, 0.66); border: 1px solid rgba(148, 163, 184, 0.12); backdrop-filter: blur(14px); }
+.gradient-text { background: linear-gradient(90deg, #67e8f9, #c084fc); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.chip { @apply px-3.5 py-2 rounded-xl text-sm border transition-all duration-200 cursor-pointer select-none text-left; }
+.chip-off { @apply border-slate-700/70 text-slate-300 bg-slate-900/40 hover:border-cyan-400/60 hover:text-white hover:-translate-y-0.5; }
+.chip-on { @apply border-cyan-400 bg-cyan-400/10 text-cyan-200 shadow-[0_0_18px_rgba(34,211,238,0.25)]; }
+.card-opt { @apply rounded-2xl border p-4 text-left transition-all duration-200 cursor-pointer; }
+.label { @apply text-sm font-medium text-slate-200; }
+.sublabel { @apply text-xs text-slate-500; }
+.scroll-thin::-webkit-scrollbar { width: 6px; } .scroll-thin::-webkit-scrollbar-thumb { background: #334155; border-radius: 9px; }
+
+@media print {
+  body { background: #fff !important; color: #0f172a !important; }
+  .bg-aurora, .no-print { display: none !important; }
+  .glass { background: #fff !important; border-color: #cbd5e1 !important; backdrop-filter: none !important; }
+  .print-open { display: block !important; }
+  * { color: #0f172a !important; box-shadow: none !important; }
+  .phase-card { break-inside: avoid; }
+}
