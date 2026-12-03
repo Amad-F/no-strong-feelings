@@ -7,7 +7,9 @@
 
 **Your next tech role, mapped out.** Upload your CV, pick the role you want, and get a phased plan built from what employers are actually asking for right now.
 
-Built solo at a hackathon. The plan shows:
+I built this solo at an SDLC hackathon in November 2026. The version I submitted on the day was merged into the event's shared repository by Owen Leung ([`owenl-hk/sdlc-hackathon`](https://github.com/owenl-hk/sdlc-hackathon/tree/main/Hackathon%202)), which is why the commits there are under his name. This repo is where I've carried on since: the calendar export, the backend test suite and CI were all added after the event.
+
+The plan shows:
 
 - **What employers want** for the target role, in your city and worldwide, ranked by how often each skill appears in job postings
 - **What you already have**, and which gaps are worth closing first
