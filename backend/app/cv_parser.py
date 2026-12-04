@@ -39,10 +39,13 @@ class CVValidationError(Exception):
 def extract_text(filename: str, data: bytes) -> str:
     name = (filename or "").lower()
     if name.endswith(".pdf"):
-        import pymupdf as fitz  # imported here so the rest of the app (and the tests) don't need it
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
 
-        with fitz.open(stream=data, filetype="pdf") as doc:
-            return "\n".join(page.get_text() for page in doc)
+        try:
+            return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
+        except PdfReadError as e:
+            raise CVValidationError("That PDF couldn't be opened. If it's password-protected, export an unprotected copy.") from e
     if name.endswith(".docx"):
         doc = Document(io.BytesIO(data))
         parts = [p.text for p in doc.paragraphs]

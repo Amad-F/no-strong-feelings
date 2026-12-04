@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import docx
 import pytest
@@ -44,3 +45,17 @@ def test_reads_docx_including_tables():
 def test_unsupported_file_type():
     with pytest.raises(CVValidationError, match="Unsupported"):
         extract_text("cv.png", b"\x89PNG")
+
+
+DATA = Path(__file__).parent / "data"
+
+
+def test_pdf_text_is_extracted():
+    text = extract_text("cv.pdf", (DATA / "sample_cv.pdf").read_bytes())
+    assert "Finch Analytics" in text
+    validate(text)
+
+
+def test_broken_pdf_gets_a_clear_message():
+    with pytest.raises(CVValidationError, match="couldn't be opened"):
+        extract_text("cv.pdf", b"not really a pdf")
