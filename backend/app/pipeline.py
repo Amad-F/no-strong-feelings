@@ -5,6 +5,7 @@ each agent falls back to a deterministic implementation so the app always produc
 """
 import asyncio
 import json
+import logging
 import os
 import re
 from collections import Counter
@@ -17,6 +18,7 @@ from .schemas import (
     CVInjectionGuide,
     CVProfile,
     GapAnalysis,
+    JobPosting,
     JobsAnalyzed,
     MarketKeyword,
     Milestone,
@@ -24,10 +26,13 @@ from .schemas import (
     PhasesOut,
     Preferences,
     Roadmap,
+    ScoutReport,
     Summary,
 )
 from .search import global_jobs, local_jobs, tavily_resources
 from .taxonomy import DOMAIN_OF_ROLE, LEVELS, budget_value, hours_value
+
+log = logging.getLogger(__name__)
 
 LEVEL_JUMP_PTS = {0: 0, 1: 4, 2: 10, 3: 16, 4: 22, 5: 28}
 
@@ -46,9 +51,14 @@ def llm_model() -> str | None:
     return model
 
 
+def agent_model():
+    """The model the agents run on. A separate function so tests can swap in a fake one."""
+    return llm_model()
+
+
 async def run_agent(output_type, instructions: str, prompt: str):
     from pydantic_ai import Agent  # imported lazily so offline mode never needs it
-    agent = Agent(llm_model(), output_type=output_type, instructions=instructions, retries=2)
+    agent = Agent(agent_model(), output_type=output_type, instructions=instructions, retries=2)
     result = await asyncio.wait_for(agent.run(prompt), timeout=float(os.getenv("LLM_TIMEOUT", "60")))
     return result.output
 
@@ -96,7 +106,7 @@ async def agent1_profile(cv_text: str) -> CVProfile:
                 cv_text[:12000],
             )
         except Exception as e:  # noqa: BLE001
-            print(f"[agent1] LLM failed, using fallback: {e!r}")
+            log.warning("CV profiler failed, using the offline version: %r", e)
     skills = detect_skills(cv_text)
     years = [int(y) for y in re.findall(r"(\d+)\+?\s*years?", cv_text.lower())]
     y = max(years) if years else 2
@@ -106,20 +116,55 @@ async def agent1_profile(cv_text: str) -> CVProfile:
     return CVProfile(current_title=title[:60], inferred_level=level, domain=infer_domain(skills), skills=skills)
 
 
+# ---------------- Agent 2: Market Scouts ----------------
+def extract_requirements(text: str, role: str) -> list[str]:
+    """Offline version: requirements from the role's bank and the skill lexicon that appear in the text."""
+    text = text.lower()
+    hits = []
+    for k in [k for k, _, _ in bank_for(role)] + SKILL_LEXICON:
+        core = k.split(" (")[0].split(" / ")[0].lower()
+        if len(core) > 1 and k not in hits and re.search(r"(?<![a-z0-9])" + re.escape(core) + r"(?![a-z0-9])", text):
+            hits.append(k)
+    return hits
+
+
+def _posting(job: dict, requirements: list[str]) -> JobPosting:
+    return JobPosting(title=job["title"], company=job["company"], location=job["location"], url=job["url"],
+                      source=job["source"], requirements=requirements)
+
+
+async def agent2_scout(jobs: list[dict], prefs: Preferences, market: str) -> list[JobPosting]:
+    """Turn raw job adverts into structured postings with a clean list of requirements each."""
+    if llm_model() and jobs:
+        try:
+            listing = "\n\n".join(f"[{i}] {j['title']} @ {j['company']} ({j['location']}): {j['description'][:1500]}"
+                                   for i, j in enumerate(jobs))
+            report = await run_agent(
+                ScoutReport,
+                f"You are a {market} Market Scout. For every job posting, list the concrete requirements it asks for. "
+                "Merge synonyms into one common name ('EKS', 'K8s' -> 'Kubernetes'). Leave out years of experience, "
+                "degrees and generic phrases like 'team player'. Return one entry per posting, using its number as the id.",
+                f"TARGET ROLE: {prefs.target_level} {prefs.target_track}\n\nPOSTINGS ({len(jobs)}):\n{listing}",
+            )
+            by_id = {p.id: [r.strip() for r in p.requirements if r.strip()] for p in report.postings}
+            postings = []
+            for i, job in enumerate(jobs):
+                # a posting the model skipped falls back to keyword matching rather than being lost
+                reqs = by_id.get(i) or extract_requirements(job["title"] + " " + job["description"], prefs.target_track)
+                postings.append(_posting(job, reqs))
+            return postings
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s market scout failed, using the offline version: %r", market, e)
+    return [_posting(j, extract_requirements(j["title"] + " " + j["description"], prefs.target_track)) for j in jobs]
+
+
 # ---------------- Agent 3: Gap & Timeline Strategist ----------------
-def deterministic_keywords(jobs: list[dict], role: str, skills: list[str]) -> list[MarketKeyword]:
-    bank = bank_for(role)
-    cats = {k: c for k, c, _ in bank}
+def deterministic_keywords(postings: list[JobPosting], role: str, skills: list[str]) -> list[MarketKeyword]:
+    cats = {k: c for k, c, _ in bank_for(role)}
     counts: Counter = Counter()
-    for j in jobs:
-        text = (j["title"] + " " + j["description"]).lower()
-        hits = set()
-        for k in list(cats) + SKILL_LEXICON:
-            core = k.split(" (")[0].split(" / ")[0].lower()
-            if len(core) > 1 and re.search(r"(?<![a-z0-9])" + re.escape(core) + r"(?![a-z0-9])", text):
-                hits.add(k)
-        counts.update(hits)
-    n = max(len(jobs), 1)
+    for p in postings:
+        counts.update(list(dict.fromkeys(p.requirements)))  # once per posting, in order, so ties rank the same every run
+    n = max(len(postings), 1)
     items = []
     for k, c in counts.most_common(50):
         if k not in cats and any(k.lower() in b.lower() for b in cats):
@@ -131,29 +176,29 @@ def deterministic_keywords(jobs: list[dict], role: str, skills: list[str]) -> li
     return items
 
 
-async def agent3_gap(profile: CVProfile, jobs: list[dict], prefs: Preferences) -> GapAnalysis:
+async def agent3_gap(profile: CVProfile, postings: list[JobPosting], prefs: Preferences) -> GapAnalysis:
     target_domain = domain_of(prefs.target_track)
     if llm_model():
         try:
-            corpus = "\n\n".join(f"[{i+1}] {j['title']} @ {j['company']}: {j['description'][:900]}" for i, j in enumerate(jobs))
+            corpus = "\n".join(f"[{i + 1}] {p.title} @ {p.company}: {', '.join(p.requirements)}" for i, p in enumerate(postings))
             gap = await run_agent(
                 GapAnalysis,
-                "You are a Gap & Timeline Strategist. From the job postings, extract the 12-18 most frequent concrete requirements "
-                "(skills, tools, architectures, certifications). IGNORE years-of-experience requirements entirely. Cluster synonyms "
-                "(e.g. 'EKS'/'K8s' -> 'Kubernetes'). frequency_pct = % of postings mentioning it. Set on_cv=true only if the candidate "
-                "already has it. List foundational paradigm shifts the candidate needs (0-3). is_cross_domain = different domain.",
+                "You are a Gap & Timeline Strategist. Each posting below comes with the requirements the scouts extracted. "
+                "Return the 12-18 most frequent ones, clustering anything that is still a synonym. frequency_pct = % of "
+                "postings that ask for it. Set on_cv=true only if the candidate already has it. List the foundational "
+                "paradigm shifts the candidate needs (0-3). is_cross_domain = the target is a different domain.",
                 f"CANDIDATE: {profile.model_dump_json()}\nTARGET: {prefs.target_level} {prefs.target_track} (domain: {target_domain})\n\n"
-                f"POSTINGS ({len(jobs)}):\n{corpus[:40000]}",
+                f"POSTINGS ({len(postings)}):\n{corpus[:40000]}",
             )
             gap.keywords.sort(key=lambda k: -k.frequency_pct)
             for k in gap.keywords:
                 k.on_cv = k.on_cv or on_cv(k.keyword, profile.skills)
             return gap
         except Exception as e:  # noqa: BLE001
-            print(f"[agent3] LLM failed, using fallback: {e!r}")
+            log.warning("Gap strategist failed, using the offline version: %r", e)
     cur_domain = profile.domain if profile.domain in RESOURCES else infer_domain(profile.skills)
     cross = cur_domain != target_domain
-    return GapAnalysis(keywords=deterministic_keywords(jobs, prefs.target_track, profile.skills),
+    return GapAnalysis(keywords=deterministic_keywords(postings, prefs.target_track, profile.skills),
                        missing_paradigms=[f"{cur_domain} → {target_domain}"] if cross else [], is_cross_domain=cross)
 
 
@@ -281,6 +326,19 @@ def deterministic_phases(profile: CVProfile, gap: GapAnalysis, prefs: Preference
     return phases
 
 
+def check_llm_plan(phases: list[Phase], frames: list[str], budget: int, known_urls: set[str]) -> str | None:
+    """Problems that make an LLM-written plan unusable, or None. Unknown links are removed rather than rejected."""
+    if len(phases) != len(frames):
+        return f"expected {len(frames)} phases, got {len(phases)}"
+    total = sum(cost_of(m.cost) for p in phases for m in p.milestones)
+    if total > budget:
+        return f"plan costs ${total:,}, over the ${budget:,} budget"
+    for m in (m for p in phases for m in p.milestones):
+        if m.url and m.url not in known_urls:
+            m.url = None
+    return None
+
+
 async def agent4_curriculum(profile: CVProfile, gap: GapAnalysis, prefs: Preferences, frames: list[str]) -> tuple[list[Phase], str]:
     missing = [k.keyword for k in gap.keywords if not k.on_cv][:6]
     year = date.today().year
@@ -306,10 +364,13 @@ async def agent4_curriculum(profile: CVProfile, gap: GapAnalysis, prefs: Prefere
                             "timeframes": frames, "live_resources": live,
                             "curated_resources": RESOURCES[domain], "project_ideas": PROJECT_IDEAS[domain]}),
             )
-            if len(out.phases) == len(frames):
+            known_urls = {r["url"] for r in live + RESOURCES[domain] if r.get("url")}
+            problem = check_llm_plan(out.phases, frames, budget_value(prefs.budget), known_urls)
+            if problem is None:
                 return out.phases, source
+            log.warning("Curriculum architect's plan rejected (%s), using the offline version", problem)
         except Exception as e:  # noqa: BLE001
-            print(f"[agent4] LLM failed, using fallback: {e!r}")
+            log.warning("Curriculum architect failed, using the offline version: %r", e)
     return deterministic_phases(profile, gap, prefs, frames), "cached"
 
 
@@ -331,11 +392,12 @@ async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
     yield {"type": "step", "step": 2, "status": "running", "message": f"Checking what employers in {where} and worldwide want"}
     (g_jobs, g_src), (l_jobs, l_src) = await asyncio.gather(
         global_jobs(prefs.target_track, prefs.target_level), local_jobs(prefs.target_track, prefs.target_level, prefs.country, prefs.city))
-    yield {"type": "step", "step": 2, "status": "done", "message": "Got a clear picture of the market"}
+    g_postings, l_postings = await asyncio.gather(agent2_scout(g_jobs, prefs, "Global"), agent2_scout(l_jobs, prefs, "Local"))
+    yield {"type": "step", "step": 2, "status": "done", "message": f"Read {len(g_postings) + len(l_postings)} job postings"}
 
     await pace()
     yield {"type": "step", "step": 3, "status": "running", "message": "Comparing your skills with the market"}
-    gap = await agent3_gap(profile, g_jobs + l_jobs, prefs)
+    gap = await agent3_gap(profile, g_postings + l_postings, prefs)
     months, why = compute_timeline(profile, gap, prefs)
     frames = phase_frames(months)
     have = [k.keyword for k in gap.keywords if k.on_cv]
@@ -355,7 +417,7 @@ async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
             current_profile=f"{profile.inferred_level} {profile.current_title}",
             target_profile=f"{prefs.target_level} {prefs.target_track}",
             roadmap_duration=f"{months} months", rationale=rationale,
-            jobs_analyzed=JobsAnalyzed(global_=len(g_jobs), local=len(l_jobs)),
+            jobs_analyzed=JobsAnalyzed(global_=len(g_postings), local=len(l_postings)),
             top_market_keywords=gap.keywords, estimated_cost=estimate_total(phases), skills_matched=len(have),
             data_sources={"global_jobs": g_src, "local_jobs": l_src, "resources": r_src, "llm": llm_model() or "offline"},
         ),

@@ -1,10 +1,13 @@
 """Live job + learning-resource search (SerpApi, Adzuna, Tavily) with cached fallback."""
 import asyncio
+import logging
 import os
 
 import httpx
 
 from .fixtures import synthetic_jobs
+
+log = logging.getLogger(__name__)
 
 TIMEOUT = httpx.Timeout(12.0)
 
@@ -58,7 +61,7 @@ async def _safe(coro):
     try:
         return await coro
     except Exception as e:  # noqa: BLE001 — any API failure falls back to cache
-        print(f"[search] live call failed: {e!r}")
+        log.warning("Live search failed, using cached data: %r", e)
         return []
 
 

@@ -1,5 +1,6 @@
-"""FastAPI entry point. CVs are processed in memory and never written to disk."""
+"""FastAPI entry point. CVs are parsed for the request and never stored."""
 import json
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -15,6 +16,8 @@ from .calendar_export import roadmap_to_ics  # noqa: E402
 from .cv_parser import SAMPLE_CV, CVValidationError, extract_text, validate  # noqa: E402
 from .pipeline import llm_model, run_pipeline  # noqa: E402
 from .schemas import CalendarRequest, Preferences  # noqa: E402
+
+log = logging.getLogger(__name__)
 
 MAX_CV_BYTES = 5 * 1024 * 1024
 
@@ -58,8 +61,9 @@ async def roadmap(preferences: str = Form(...), use_sample: bool = Form(False), 
         try:
             async for event in run_pipeline(text, prefs):
                 yield sse(event)
-        except Exception as e:  # noqa: BLE001
-            yield sse({"type": "error", "message": f"Pipeline failed: {e}"})
+        except Exception:  # noqa: BLE001
+            log.exception("Roadmap pipeline failed")
+            yield sse({"type": "error", "message": "Something went wrong while building your plan. Please try again."})
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

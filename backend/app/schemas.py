@@ -27,14 +27,26 @@ class CVProfile(BaseModel):
     highlights: list[str] = Field(default_factory=list, description="2-4 notable achievements/projects")
 
 
-# ---------- Market scouts ----------
+# ---------- Agent 2: market scouts ----------
 class JobPosting(BaseModel):
     title: str
     company: str = ""
     location: str = ""
-    description: str = ""
     url: str = ""
     source: str = ""
+    requirements: list[str] = Field(default_factory=list)
+
+
+class PostingRequirements(BaseModel):
+    id: int = Field(description="The number shown in square brackets before the posting")
+    requirements: list[str] = Field(
+        description="Concrete skills, tools, architectures and certifications the posting asks for, using their common "
+        "names (e.g. 'Kubernetes', not 'K8s'). No years of experience, degrees or soft-skill filler."
+    )
+
+
+class ScoutReport(BaseModel):
+    postings: list[PostingRequirements]
 
 
 # ---------- Agent 3 ----------
