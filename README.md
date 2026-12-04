@@ -7,7 +7,7 @@
 
 **Your next tech role, mapped out.** Upload your CV, pick the role you want, and get a phased plan built from what employers are actually asking for right now.
 
-I built this solo at an SDLC hackathon in November 2026. The version I submitted on the day was merged into the event's shared repository by Owen Leung ([`owenl-hk/sdlc-hackathon`](https://github.com/owenl-hk/sdlc-hackathon/tree/main/Hackathon%202)), which is why the commits there are under his name. This repo is where I've carried on since: the calendar export, the backend test suite and CI were all added after the event.
+I built this solo at an SDLC hackathon in November 2026. The version I submitted on the day was merged into the event's shared repository by Owen Leung ([`owenl-hk/sdlc-hackathon`](https://github.com/owenl-hk/sdlc-hackathon/tree/main/Hackathon%202)), which is why the commits there are under his name. This repo is where I've carried on since: the calendar export, the structured market scouts, the backend test suite and CI were all added after the event.
 
 The plan shows:
 
@@ -26,7 +26,7 @@ It works with **no API keys at all**, using built-in market and course data. Eac
 flowchart LR
     CV[CV upload<br/>PDF / DOCX] --> A1[1. CV Profiler<br/>role, level, skills]
     P[Preferences] --> A2
-    A1 --> A2[2. Market scouts<br/>global + local jobs<br/>in parallel]
+    A1 --> A2[2. Market scouts<br/>requirements per posting,<br/>global + local in parallel]
     A2 --> A3[3. Gap & timeline<br/>skill frequency, what's missing,<br/>6 / 12 / 24 months]
     A3 --> A4[4. Curriculum architect<br/>phases, milestones,<br/>CV update guide]
     A4 --> R[Roadmap]
@@ -40,13 +40,14 @@ The backend streams each step to the browser over server-sent events, so the use
 
 A few decisions worth explaining:
 
-- **Every agent returns a typed Pydantic model.** The LLM agents are built with [Pydantic AI](https://ai.pydantic.dev/), so output is validated against a schema and retried on a bad response instead of being parsed out of free text. The same schemas define the JSON contract with the frontend.
+- **Every agent returns a typed Pydantic model.** The agents are built with [Pydantic AI](https://ai.pydantic.dev/), so output is validated against a schema and retried on a bad response instead of being parsed out of free text. The market scouts, for example, turn each job advert into a `JobPosting` with a clean list of requirements, and the gap analysis counts those lists rather than re-reading raw descriptions. The same schemas define the JSON contract with the frontend.
 - **Everything degrades gracefully.** Each agent has a deterministic fallback. No LLM key, a timeout, a provider error or a missing search key all still produce a complete plan, and the summary records which parts used live data and which used cached data.
 - **The timeline is calculated, not guessed.** Plan length comes from the level jump, the number of high-frequency skills missing from the CV, whether it's a change of field, and the hours available per week. The user gets a plain-language reason ("we've planned 12 months because you're moving into a new field...").
-- **The budget is a hard limit.** The offline planner never picks resources that add up to more than the chosen budget, and the LLM is told to do the same. Monthly subscriptions are costed as two months.
+- **The budget is a hard limit.** The offline planner never picks resources that add up to more than the chosen budget. The LLM is told the budget too, and a plan that goes over it is thrown away and replaced by the offline one. Monthly subscriptions are costed as two months.
+- **Links have to come from somewhere real.** A link in the LLM's plan is kept only if it came from the live search results or the curated resource list; anything else is removed.
 - **Years-of-experience requirements are ignored** when extracting skills, because they can't be closed by learning anything.
 - **The plan goes into your calendar.** `/api/calendar` turns a roadmap into an iCalendar file (written by hand against RFC 5545, with line folding and escaping) so the plan becomes dates in a calendar you already check instead of a PDF nobody opens again.
-- **CVs never touch the disk.** Files are parsed in memory, and the app rejects scanned image-only PDFs with a clear message rather than producing a plan from empty text.
+- **CVs aren't stored.** The text is extracted for the request and then discarded, and the app rejects scanned image-only PDFs with a clear message rather than producing a plan from empty text.
 
 ## Running it
 
@@ -116,13 +117,14 @@ ruff check .
 pytest
 ```
 
-44 backend tests, all passing, plus a TypeScript type check of the frontend. CI runs both on every push:
+53 backend tests plus a TypeScript type check of the frontend. CI runs both on every push. None of them need an API key: the offline tests switch the LLM off, and `test_agents.py` runs the four agents against Pydantic AI's `FunctionModel`.
 
 | File | Tests | Covers |
 |---|---|---|
-| `test_pipeline.py` | 20 | the full offline pipeline for all 66 roles: phase counts, the budget is never exceeded, timeline sizing, cost parsing |
+| `test_pipeline.py` | 20 | the offline pipeline end to end for four role, budget and learning-style combinations (phase counts, budget never exceeded), a plan for every one of the 66 roles, timeline sizing, cost parsing |
 | `test_calendar.py` | 10 | month arithmetic (31 Jan + 1 month, leap years), iCalendar escaping and line folding, one reminder per phase, the endpoint |
-| `test_cv_parser.py` | 6 | DOCX extraction including tables, skill detection, rejecting files that aren't CVs |
+| `test_cv_parser.py` | 8 | PDF and DOCX extraction (including tables), unreadable PDFs, skill detection, rejecting files that aren't CVs |
+| `test_agents.py` | 7 | all four agents feeding each other, postings the scout skips, a provider that fails, a plan over budget, made-up links |
 | `test_api.py` | 5 | streaming events, validation errors, oversized uploads, malformed preferences |
 | `test_taxonomy.py` | 3 | the frontend's option lists match the backend, every role has resources |
 
@@ -133,7 +135,7 @@ backend/
   app/
     main.py         API: /api/health, the streaming /api/roadmap and /api/calendar
     calendar_export.py  roadmap -> .ics with milestones and CV reminders
-    pipeline.py     the four agents, timeline sizing and orchestration
+    pipeline.py     the four agents, their offline fallbacks, timeline sizing and orchestration
     search.py       SerpApi, Adzuna and Tavily clients with cached fallback
     cv_parser.py    PDF/DOCX extraction and validation
     schemas.py      Pydantic models shared by the agents and the frontend
