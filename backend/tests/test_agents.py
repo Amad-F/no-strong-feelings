@@ -4,7 +4,9 @@ FunctionModel answers each agent's output tool directly. Which agent is asking i
 from the output schema, so the fake can play all four agents in one pipeline run.
 """
 
+import asyncio
 import json
+import time
 
 import pytest
 from pydantic_ai.messages import ModelResponse, ToolCallPart, UserPromptPart
@@ -151,3 +153,19 @@ async def test_links_from_the_curated_list_are_kept(use_model):
     use_model({**ALL_GOOD, "phases": lambda m: phases_answer(m, url=url)})
     roadmap = await run()
     assert {m.url for p in roadmap.phases for m in p.milestones} == {url}
+
+
+@pytest.mark.anyio
+async def test_a_model_that_times_out_falls_back(monkeypatch):
+    async def hang(messages, info: AgentInfo) -> ModelResponse:
+        await asyncio.sleep(30)
+        raise AssertionError("should have timed out first")
+
+    monkeypatch.setenv("LLM_TIMEOUT", "0.2")
+    monkeypatch.setattr(pipeline, "llm_model", lambda: "test:fake")
+    monkeypatch.setattr(pipeline, "agent_model", lambda: FunctionModel(hang))
+
+    started = time.perf_counter()
+    roadmap = await run()
+    assert roadmap.phases
+    assert time.perf_counter() - started < 10
