@@ -2,6 +2,7 @@
 
 Contents:
   SKILL_LEXICON        – skills recognised in CVs
+  DOMAIN_SIGNALS       – skills that suggest which career area a CV belongs to
   DOMAIN_BANK          – common market requirements per career area
   ROLE_BANK            – role-specific requirements (merged on top of the domain bank)
   COMPANIES_BY_COUNTRY – realistic local employers for cached job postings
@@ -45,6 +46,22 @@ SKILL_LEXICON = [
     "Cisco", "TCP/IP", "DNS", "VPN", "Active Directory", "Windows Server", "VMware",
     "Product Management", "Roadmapping", "Stakeholder Management", "Technical Writing", "Public Speaking", "Mentoring",
 ]
+
+# Skills that point to a career area, used to guess someone's current domain from their CV
+DOMAIN_SIGNALS: dict[str, set[str]] = {
+    "AI & Data": {"pytorch", "tensorflow", "scikit-learn", "pandas", "numpy", "llm", "rag", "hugging face", "mlflow", "nlp", "spark",
+                  "airflow", "machine learning", "deep learning", "tableau", "power bi", "statistics", "dbt"},
+    "Security": {"siem", "burp suite", "metasploit", "wireshark", "nmap", "owasp", "penetration testing", "threat modeling",
+                 "zero trust", "splunk", "incident response", "iso 27001", "soc 2", "nist"},
+    "Cloud & Infrastructure": {"kubernetes", "terraform", "ansible", "helm", "prometheus", "grafana", "jenkins", "argocd", "cisco",
+                               "vmware", "windows server", "active directory"},
+    "Software Engineering": {"react", "node.js", "typescript", "javascript", "django", "flask", "fastapi", "spring boot", "java",
+                             "next.js", "rest apis", "swift", "kotlin", "flutter", "c++"},
+    "Design & Content": {"figma", "sketch", "adobe xd", "user research", "prototyping", "wireframing", "design systems",
+                         "technical writing"},
+    "Product & Leadership": {"product management", "roadmapping", "stakeholder management", "scrum", "jira", "mentoring"},
+    "Enterprise & Business Tech": {"salesforce", "apex", "sap", "abap", "servicenow", "dynamics 365", "power apps"},
+}
 
 DOMAIN_BANK: dict[str, list[tuple[str, str, int]]] = {
     "AI & Data": _bank("Python~H~92|SQL~H~74|Machine Learning Fundamentals~P~70|Docker~T~58|Cloud ML Platforms (SageMaker / Vertex AI)~T~50|"

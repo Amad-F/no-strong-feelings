@@ -3,6 +3,7 @@
 Every LLM agent returns a strictly validated Pydantic schema. If no LLM is configured (or a call fails),
 each agent falls back to a deterministic implementation so the app always produces a roadmap.
 """
+
 import asyncio
 import json
 import logging
@@ -13,7 +14,7 @@ from datetime import date
 from typing import AsyncIterator
 
 from .cv_parser import detect_skills
-from .fixtures import PROJECT_IDEAS, RESOURCES, SKILL_LEXICON, bank_for
+from .fixtures import DOMAIN_SIGNALS, PROJECT_IDEAS, RESOURCES, SKILL_LEXICON, bank_for
 from .schemas import (
     CVInjectionGuide,
     CVProfile,
@@ -36,8 +37,13 @@ log = logging.getLogger(__name__)
 
 LEVEL_JUMP_PTS = {0: 0, 1: 4, 2: 10, 3: 16, 4: 22, 5: 28}
 
-PROVIDER_KEYS = {"anthropic": ["ANTHROPIC_API_KEY"], "openai": ["OPENAI_API_KEY"], "google-gla": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-                 "groq": ["GROQ_API_KEY"], "google-vertex": ["GOOGLE_APPLICATION_CREDENTIALS"]}
+PROVIDER_KEYS = {
+    "anthropic": ["ANTHROPIC_API_KEY"],
+    "openai": ["OPENAI_API_KEY"],
+    "google-gla": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    "groq": ["GROQ_API_KEY"],
+    "google-vertex": ["GOOGLE_APPLICATION_CREDENTIALS"],
+}
 
 
 def llm_model() -> str | None:
@@ -58,6 +64,7 @@ def agent_model():
 
 async def run_agent(output_type, instructions: str, prompt: str):
     from pydantic_ai import Agent  # imported lazily so offline mode never needs it
+
     agent = Agent(agent_model(), output_type=output_type, instructions=instructions, retries=2)
     result = await asyncio.wait_for(agent.run(prompt), timeout=float(os.getenv("LLM_TIMEOUT", "60")))
     return result.output
@@ -69,20 +76,7 @@ def domain_of(role: str) -> str:
 
 def infer_domain(skills: list[str]) -> str:
     s = {x.lower() for x in skills}
-    scores = {
-        "AI & Data": len(s & {"pytorch", "tensorflow", "scikit-learn", "pandas", "numpy", "llm", "rag", "hugging face", "mlflow", "nlp",
-                              "spark", "airflow", "machine learning", "deep learning", "tableau", "power bi", "statistics", "dbt"}),
-        "Security": len(s & {"siem", "burp suite", "metasploit", "wireshark", "nmap", "owasp", "penetration testing", "threat modeling",
-                             "zero trust", "splunk", "incident response", "iso 27001", "soc 2", "nist"}),
-        "Cloud & Infrastructure": len(s & {"kubernetes", "terraform", "ansible", "helm", "prometheus", "grafana", "jenkins", "argocd",
-                                           "cisco", "vmware", "windows server", "active directory"}),
-        "Software Engineering": len(s & {"react", "node.js", "typescript", "javascript", "django", "flask", "fastapi", "spring boot",
-                                         "java", "next.js", "rest apis", "swift", "kotlin", "flutter", "c++"}),
-        "Design & Content": len(s & {"figma", "sketch", "adobe xd", "user research", "prototyping", "wireframing", "design systems",
-                                     "technical writing"}),
-        "Product & Leadership": len(s & {"product management", "roadmapping", "stakeholder management", "scrum", "jira", "mentoring"}),
-        "Enterprise & Business Tech": len(s & {"salesforce", "apex", "sap", "abap", "servicenow", "dynamics 365", "power apps"}),
-    }
+    scores = {domain: len(s & signals) for domain, signals in DOMAIN_SIGNALS.items()}
     return max(scores, key=scores.get)
 
 
@@ -129,16 +123,23 @@ def extract_requirements(text: str, role: str) -> list[str]:
 
 
 def _posting(job: dict, requirements: list[str]) -> JobPosting:
-    return JobPosting(title=job["title"], company=job["company"], location=job["location"], url=job["url"],
-                      source=job["source"], requirements=requirements)
+    return JobPosting(
+        title=job["title"],
+        company=job["company"],
+        location=job["location"],
+        url=job["url"],
+        source=job["source"],
+        requirements=requirements,
+    )
 
 
 async def agent2_scout(jobs: list[dict], prefs: Preferences, market: str) -> list[JobPosting]:
     """Turn raw job adverts into structured postings with a clean list of requirements each."""
     if llm_model() and jobs:
         try:
-            listing = "\n\n".join(f"[{i}] {j['title']} @ {j['company']} ({j['location']}): {j['description'][:1500]}"
-                                   for i, j in enumerate(jobs))
+            listing = "\n\n".join(
+                f"[{i}] {j['title']} @ {j['company']} ({j['location']}): {j['description'][:1500]}" for i, j in enumerate(jobs)
+            )
             report = await run_agent(
                 ScoutReport,
                 f"You are a {market} Market Scout. For every job posting, list the concrete requirements it asks for. "
@@ -169,8 +170,9 @@ def deterministic_keywords(postings: list[JobPosting], role: str, skills: list[s
     for k, c in counts.most_common(50):
         if k not in cats and any(k.lower() in b.lower() for b in cats):
             continue  # lexicon entry already represented inside a richer phrase
-        items.append(MarketKeyword(keyword=k, frequency_pct=min(100, round(100 * c / n)), category=cats.get(k, "Hard Skill"),
-                                   on_cv=on_cv(k, skills)))
+        items.append(
+            MarketKeyword(keyword=k, frequency_pct=min(100, round(100 * c / n)), category=cats.get(k, "Hard Skill"), on_cv=on_cv(k, skills))
+        )
         if len(items) == 18:
             break
     return items
@@ -198,8 +200,11 @@ async def agent3_gap(profile: CVProfile, postings: list[JobPosting], prefs: Pref
             log.warning("Gap strategist failed, using the offline version: %r", e)
     cur_domain = profile.domain if profile.domain in RESOURCES else infer_domain(profile.skills)
     cross = cur_domain != target_domain
-    return GapAnalysis(keywords=deterministic_keywords(postings, prefs.target_track, profile.skills),
-                       missing_paradigms=[f"{cur_domain} → {target_domain}"] if cross else [], is_cross_domain=cross)
+    return GapAnalysis(
+        keywords=deterministic_keywords(postings, prefs.target_track, profile.skills),
+        missing_paradigms=[f"{cur_domain} → {target_domain}"] if cross else [],
+        is_cross_domain=cross,
+    )
 
 
 def compute_timeline(profile: CVProfile, gap: GapAnalysis, prefs: Preferences) -> tuple[int, str]:
@@ -262,6 +267,19 @@ def rank_resources(resources: list[dict], missing: list[str]) -> list[dict]:
     return sorted(resources, key=lambda r: -sum(1 for t in r.get("tags", []) if t in ml))
 
 
+def resource_milestone(r: dict, skills: list[str], deliverable: str | None = None) -> Milestone:
+    """A milestone for a course, certificate or community from the curated resource list."""
+    return Milestone(
+        type=r["type"],
+        title=r["title"],
+        provider=r["provider"],
+        cost=r["cost"],
+        url=r["url"],
+        deliverable=deliverable,
+        skills_gained=skills,
+    )
+
+
 def deterministic_phases(profile: CVProfile, gap: GapAnalysis, prefs: Preferences, frames: list[str]) -> list[Phase]:
     domain = domain_of(prefs.target_track)
     role_short = prefs.target_track.split(" (")[0]
@@ -273,8 +291,13 @@ def deterministic_phases(profile: CVProfile, gap: GapAnalysis, prefs: Preference
     certs = [r for r in pool if r["type"] == "Certification"]
     community = [r for r in pool if r["type"] in ("Open Source", "Community / Event")]
     ideas = PROJECT_IDEAS[domain]
-    chunks = [missing[i::len(frames)] for i in range(len(frames))]
-    themes = ["Build your foundations", "Go deeper with real projects", "Prove it with production-grade work", "Stand out and land the role"]
+    chunks = [missing[i :: len(frames)] for i in range(len(frames))]
+    themes = [
+        "Build your foundations",
+        "Go deeper with real projects",
+        "Prove it with production-grade work",
+        "Stand out and land the role",
+    ]
     spent, used, phases = 0, set(), []
 
     def take(items: list[dict], k: int) -> list[dict]:
@@ -297,32 +320,38 @@ def deterministic_phases(profile: CVProfile, gap: GapAnalysis, prefs: Preference
         kws = chunks[i][:4] or missing[:3]
         ms: list[Milestone] = []
         for c in take(courses, n_courses):
-            ms.append(Milestone(type="Course", title=c["title"], provider=c["provider"], cost=c["cost"], url=c["url"], skills_gained=kws[:3]))
+            ms.append(resource_milestone(c, kws[:3]))
         for j in range(n_projects):
             idea, deliverable = ideas[(i * n_projects + j) % len(ideas)]
             ms.append(Milestone(type="Hands-On Project", title=idea, deliverable=deliverable, skills_gained=kws))
         if i >= len(frames) // 2 - (1 if style == "Guided courses" else 0):
             for c in take(certs, 1):
-                ms.append(Milestone(type="Certification", title=c["title"], provider=c["provider"], cost=c["cost"], url=c["url"], skills_gained=kws[:2]))
+                ms.append(resource_milestone(c, kws[:2]))
         for o in take(community, 1):
-            ms.append(Milestone(type=o["type"], title=o["title"], provider=o["provider"], cost=o["cost"], url=o["url"],
-                                deliverable="Merged contribution or event participation", skills_gained=kws[-2:]))
+            ms.append(resource_milestone(o, kws[-2:], deliverable="Merged contribution or event participation"))
         end = frame.split("–")[-1]
         last = i == len(frames) - 1
-        phases.append(Phase(
-            phase_number=i + 1, timeframe=frame, theme=themes[i % len(themes)], milestones=ms,
-            cv_injection_guide=CVInjectionGuide(
-                unlock_at=f"End of month {end}",
-                target_section="Summary & Experience" if last else ("Projects" if i == 0 else "Projects & Skills"),
-                keywords_to_add=kws,
-                actionable_advice=(
-                    f"Rewrite your headline as '{prefs.target_level} {role_short}' and open your summary with your two strongest new projects. "
-                    "Reorder skills so the most in-demand ones come first." if last else
-                    f"Add a '{role_short} Projects' section above older work. Describe this phase's project in one line: "
-                    f"what you built, the tools ({', '.join(kws[:2])}), and a number that shows impact (users, speed, accuracy, time saved). "
-                    "Add the new keywords to your skills list."),
-            ),
-        ))
+        phases.append(
+            Phase(
+                phase_number=i + 1,
+                timeframe=frame,
+                theme=themes[i % len(themes)],
+                milestones=ms,
+                cv_injection_guide=CVInjectionGuide(
+                    unlock_at=f"End of month {end}",
+                    target_section="Summary & Experience" if last else ("Projects" if i == 0 else "Projects & Skills"),
+                    keywords_to_add=kws,
+                    actionable_advice=(
+                        f"Rewrite your headline as '{prefs.target_level} {role_short}' and open your summary with your two strongest new projects. "
+                        "Reorder skills so the most in-demand ones come first."
+                        if last
+                        else f"Add a '{role_short} Projects' section above older work. Describe this phase's project in one line: "
+                        f"what you built, the tools ({', '.join(kws[:2])}), and a number that shows impact (users, speed, accuracy, time saved). "
+                        "Add the new keywords to your skills list."
+                    ),
+                ),
+            )
+        )
     return phases
 
 
@@ -342,8 +371,10 @@ def check_llm_plan(phases: list[Phase], frames: list[str], budget: int, known_ur
 async def agent4_curriculum(profile: CVProfile, gap: GapAnalysis, prefs: Preferences, frames: list[str]) -> tuple[list[Phase], str]:
     missing = [k.keyword for k in gap.keywords if not k.on_cv][:6]
     year = date.today().year
-    live = await tavily_resources([f"best {k} course or certification {year}" for k in missing[:3]] +
-                                  [f"{prefs.target_track} open source project good first issue", f"{prefs.target_track} hackathon {year}"])
+    live = await tavily_resources(
+        [f"best {k} course or certification {year}" for k in missing[:3]]
+        + [f"{prefs.target_track} open source project good first issue", f"{prefs.target_track} hackathon {year}"]
+    )
     source = "live" if live else "cached"
     if llm_model():
         try:
@@ -357,12 +388,22 @@ async def agent4_curriculum(profile: CVProfile, gap: GapAnalysis, prefs: Prefere
                 "Match the learning style ('Learn by building' = more projects, 'Guided courses' = more courses/certificates). "
                 "Every phase ends with a cv_injection_guide: unlock_at ('End of month N'), exact CV section, keywords to add, and "
                 "concrete framing advice referencing that phase's project.",
-                json.dumps({"candidate": profile.model_dump(), "target": f"{prefs.target_level} {prefs.target_track} at a {prefs.company_tier}",
-                            "location": f"{prefs.city}, {prefs.country}", "work_mode": prefs.work_mode,
-                            "hours_per_week": prefs.hours_per_week, "total_budget": prefs.budget, "learning_style": prefs.learning_style,
-                            "missing_keywords": [k.model_dump() for k in gap.keywords if not k.on_cv],
-                            "timeframes": frames, "live_resources": live,
-                            "curated_resources": RESOURCES[domain], "project_ideas": PROJECT_IDEAS[domain]}),
+                json.dumps(
+                    {
+                        "candidate": profile.model_dump(),
+                        "target": f"{prefs.target_level} {prefs.target_track} at a {prefs.company_tier}",
+                        "location": f"{prefs.city}, {prefs.country}",
+                        "work_mode": prefs.work_mode,
+                        "hours_per_week": prefs.hours_per_week,
+                        "total_budget": prefs.budget,
+                        "learning_style": prefs.learning_style,
+                        "missing_keywords": [k.model_dump() for k in gap.keywords if not k.on_cv],
+                        "timeframes": frames,
+                        "live_resources": live,
+                        "curated_resources": RESOURCES[domain],
+                        "project_ideas": PROJECT_IDEAS[domain],
+                    }
+                ),
             )
             known_urls = {r["url"] for r in live + RESOURCES[domain] if r.get("url")}
             problem = check_llm_plan(out.phases, frames, budget_value(prefs.budget), known_urls)
@@ -391,7 +432,8 @@ async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
     await pace()
     yield {"type": "step", "step": 2, "status": "running", "message": f"Checking what employers in {where} and worldwide want"}
     (g_jobs, g_src), (l_jobs, l_src) = await asyncio.gather(
-        global_jobs(prefs.target_track, prefs.target_level), local_jobs(prefs.target_track, prefs.target_level, prefs.country, prefs.city))
+        global_jobs(prefs.target_track, prefs.target_level), local_jobs(prefs.target_track, prefs.target_level, prefs.country, prefs.city)
+    )
     g_postings, l_postings = await asyncio.gather(agent2_scout(g_jobs, prefs, "Global"), agent2_scout(l_jobs, prefs, "Local"))
     yield {"type": "step", "step": 2, "status": "done", "message": f"Read {len(g_postings) + len(l_postings)} job postings"}
 
@@ -409,16 +451,21 @@ async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
     phases, r_src = await agent4_curriculum(profile, gap, prefs, frames)
     yield {"type": "step", "step": 4, "status": "done", "message": "Your plan is ready"}
 
-    rationale = (f"We've planned {months} months because {why}. "
-                 + (f"You're already strong in {', '.join(have[:3])}, which gives you a head start. " if have else "")
-                 + (f"Your biggest opportunities are {', '.join(need[:3])}." if need else "You already match most of what employers ask for."))
+    rationale = (
+        f"We've planned {months} months because {why}. "
+        + (f"You're already strong in {', '.join(have[:3])}, which gives you a head start. " if have else "")
+        + (f"Your biggest opportunities are {', '.join(need[:3])}." if need else "You already match most of what employers ask for.")
+    )
     roadmap = Roadmap(
         summary=Summary(
             current_profile=f"{profile.inferred_level} {profile.current_title}",
             target_profile=f"{prefs.target_level} {prefs.target_track}",
-            roadmap_duration=f"{months} months", rationale=rationale,
+            roadmap_duration=f"{months} months",
+            rationale=rationale,
             jobs_analyzed=JobsAnalyzed(global_=len(g_postings), local=len(l_postings)),
-            top_market_keywords=gap.keywords, estimated_cost=estimate_total(phases), skills_matched=len(have),
+            top_market_keywords=gap.keywords,
+            estimated_cost=estimate_total(phases),
+            skills_matched=len(have),
             data_sources={"global_jobs": g_src, "local_jobs": l_src, "resources": r_src, "llm": llm_model() or "offline"},
         ),
         phases=phases,

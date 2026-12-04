@@ -1,4 +1,5 @@
 """CV text extraction (in memory only) and a quick check that the text looks like a CV."""
+
 import io
 import re
 

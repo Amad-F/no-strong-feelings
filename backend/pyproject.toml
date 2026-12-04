@@ -2,6 +2,10 @@
 line-length = 140
 target-version = "py311"
 
+[tool.ruff.format]
+# Option lists and fixture data read better as dense tables than one item per line
+exclude = ["app/fixtures.py", "app/taxonomy.py"]
+
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
 

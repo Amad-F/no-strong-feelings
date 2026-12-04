@@ -1,4 +1,5 @@
 """FastAPI entry point. CVs are parsed for the request and never stored."""
+
 import json
 import logging
 import os
@@ -27,8 +28,13 @@ app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "llm": llm_model() or "offline",
-            "serpapi": bool(os.getenv("SERPAPI_API_KEY")), "adzuna": bool(os.getenv("ADZUNA_APP_ID")), "tavily": bool(os.getenv("TAVILY_API_KEY"))}
+    return {
+        "ok": True,
+        "llm": llm_model() or "offline",
+        "serpapi": bool(os.getenv("SERPAPI_API_KEY")),
+        "adzuna": bool(os.getenv("ADZUNA_APP_ID")),
+        "tavily": bool(os.getenv("TAVILY_API_KEY")),
+    }
 
 
 def sse(obj: dict) -> str:
@@ -55,6 +61,7 @@ async def roadmap(preferences: str = Form(...), use_sample: bool = Form(False), 
 
         async def err():
             yield sse({"type": "validation_error", "message": msg})
+
         return StreamingResponse(err(), media_type="text/event-stream")
 
     async def stream():
@@ -65,13 +72,13 @@ async def roadmap(preferences: str = Form(...), use_sample: bool = Form(False), 
             log.exception("Roadmap pipeline failed")
             yield sse({"type": "error", "message": "Something went wrong while building your plan. Please try again."})
 
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/calendar")
 def calendar(req: CalendarRequest):
     """Download the plan as an .ics file: phase kick-offs, milestone target dates and CV-update reminders."""
     ics = roadmap_to_ics(req.roadmap, req.start)
-    return Response(ics, media_type="text/calendar; charset=utf-8",
-                    headers={"Content-Disposition": 'attachment; filename="career-roadmap.ics"'})
+    return Response(
+        ics, media_type="text/calendar; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="career-roadmap.ics"'}
+    )

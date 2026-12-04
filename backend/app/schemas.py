@@ -1,4 +1,5 @@
 """Strict Pydantic schemas shared by agents and the API (frontend contract)."""
+
 from datetime import date
 from typing import Literal, Optional
 
