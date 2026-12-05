@@ -167,9 +167,13 @@ export default function RoadmapView({ roadmap, onRestart }: { roadmap: Roadmap; 
   const need = kws.filter((k) => !k.on_cv);
   const jobs = s.jobs_analyzed.global + s.jobs_analyzed.local;
   const sources = [s.data_sources.global_jobs, s.data_sources.local_jobs];
+  const liveLocal = s.data_sources.local_jobs === "live" ? s.jobs_analyzed.local : 0;
+  const liveGlobal = s.data_sources.global_jobs === "live" ? s.jobs_analyzed.global : 0;
   const marketNote = sources.every((src) => src === "cached")
     ? "Based on built-in market data for this role. Add a job-search API key for live listings."
-    : `Based on ${jobs} job postings (${s.jobs_analyzed.local} local, ${s.jobs_analyzed.global} worldwide)${sources.includes("live+cached") || sources.includes("cached") ? ", topped up with built-in data where live results ran short" : ""}.`;
+    : sources.every((src) => src === "live")
+      ? `Based on ${jobs} live job postings (${s.jobs_analyzed.local} local, ${s.jobs_analyzed.global} worldwide).`
+      : `Based on ${liveLocal + liveGlobal} live ${liveLocal ? "local" : "worldwide"} job postings, plus built-in data for the ${liveLocal ? "worldwide" : "local"} market, where no live listings came back.`;
 
   return (
     <div className="space-y-6">

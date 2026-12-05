@@ -23,7 +23,9 @@ log = logging.getLogger(__name__)
 MAX_CV_BYTES = 5 * 1024 * 1024
 
 app = FastAPI(title="No Strong Feelings API")
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","), allow_methods=["*"], allow_headers=["*"])
+# An empty CORS_ORIGINS (as in .env.example) means the default, not "no origins at all"
+CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "*").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/api/health")
@@ -48,8 +50,10 @@ async def roadmap(preferences: str = Form(...), use_sample: bool = Form(False), 
     except ValidationError as e:
         raise HTTPException(status_code=422, detail=f"Invalid preferences: {e.errors()[0]['msg']}") from e
     try:
-        if use_sample or cv is None:
+        if use_sample:
             text = SAMPLE_CV
+        elif cv is None:
+            raise CVValidationError("Please upload your CV (PDF or DOCX), or try the example CV.")
         else:
             data = await cv.read(MAX_CV_BYTES + 1)
             if len(data) > MAX_CV_BYTES:

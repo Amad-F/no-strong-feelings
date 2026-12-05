@@ -59,3 +59,8 @@ def test_pdf_text_is_extracted():
 def test_broken_pdf_gets_a_clear_message():
     with pytest.raises(CVValidationError, match="couldn't be opened"):
         extract_text("cv.pdf", b"not really a pdf")
+
+
+def test_broken_docx_gets_a_clear_message():
+    with pytest.raises(CVValidationError, match="Word file couldn't be opened"):
+        extract_text("cv.docx", b"not really a word file")

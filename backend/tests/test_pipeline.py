@@ -1,6 +1,7 @@
 import pytest
 
 from app.cv_parser import SAMPLE_CV
+from app.fixtures import PROJECT_IDEAS
 from app.pipeline import (
     agent1_profile,
     compute_timeline,
@@ -10,6 +11,7 @@ from app.pipeline import (
     llm_model,
     on_cv,
     phase_frames,
+    rank_ideas,
     run_pipeline,
 )
 from app.schemas import CVProfile, GapAnalysis, MarketKeyword, Preferences, Roadmap
@@ -129,3 +131,19 @@ async def test_every_role_works_offline():
     for track in DOMAIN_OF_ROLE:
         _, roadmap = await _run(Preferences(target_track=track))
         assert roadmap.phases, track
+
+
+@pytest.mark.anyio
+async def test_offline_run_says_it_used_built_in_data():
+    events, roadmap = await _run(Preferences(target_track="Data Engineer"))
+    step2 = next(e for e in events if e["type"] == "step" and e["step"] == 2 and e["status"] == "done")
+    assert "built-in market data" in step2["message"]
+    assert roadmap.summary.data_sources["global_jobs"] == roadmap.summary.data_sources["local_jobs"] == "cached"
+    assert roadmap.summary.data_sources["llm_fallbacks"] == "none"
+
+
+def test_project_ideas_follow_the_role_not_just_the_area():
+    ideas = rank_ideas(PROJECT_IDEAS["AI & Data"], ["Spark", "Airflow", "Kafka", "dbt"], "Data Engineer")
+    assert "pipeline" in ideas[0][0].lower()
+    # nothing is dropped, only reordered
+    assert sorted(ideas) == sorted(PROJECT_IDEAS["AI & Data"])

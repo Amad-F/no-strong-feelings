@@ -5,6 +5,7 @@ each agent falls back to a deterministic implementation so the app always produc
 """
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -57,6 +58,17 @@ def llm_model() -> str | None:
     return model
 
 
+# Which agents fell back to the offline version during the current pipeline run. A context variable so
+# concurrent requests don't see each other's fallbacks.
+_fallbacks: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("fallbacks", default=None)
+
+
+def record_fallback(agent: str) -> None:
+    used = _fallbacks.get()
+    if used is not None and agent not in used:
+        used.append(agent)
+
+
 def agent_model():
     """The model the agents run on. A separate function so tests can swap in a fake one."""
     return llm_model()
@@ -101,6 +113,7 @@ async def agent1_profile(cv_text: str) -> CVProfile:
             )
         except Exception as e:  # noqa: BLE001
             log.warning("CV profiler failed, using the offline version: %r", e)
+            record_fallback("profiler")
     skills = detect_skills(cv_text)
     years = [int(y) for y in re.findall(r"(\d+)\+?\s*years?", cv_text.lower())]
     y = max(years) if years else 2
@@ -156,6 +169,7 @@ async def agent2_scout(jobs: list[dict], prefs: Preferences, market: str) -> lis
             return postings
         except Exception as e:  # noqa: BLE001
             log.warning("%s market scout failed, using the offline version: %r", market, e)
+            record_fallback("scouts")
     return [_posting(j, extract_requirements(j["title"] + " " + j["description"], prefs.target_track)) for j in jobs]
 
 
@@ -198,6 +212,7 @@ async def agent3_gap(profile: CVProfile, postings: list[JobPosting], prefs: Pref
             return gap
         except Exception as e:  # noqa: BLE001
             log.warning("Gap strategist failed, using the offline version: %r", e)
+            record_fallback("gap")
     cur_domain = profile.domain if profile.domain in RESOURCES else infer_domain(profile.skills)
     cross = cur_domain != target_domain
     return GapAnalysis(
@@ -267,6 +282,21 @@ def rank_resources(resources: list[dict], missing: list[str]) -> list[dict]:
     return sorted(resources, key=lambda r: -sum(1 for t in r.get("tags", []) if t in ml))
 
 
+def rank_ideas(ideas: list[tuple[str, str]], missing: list[str], role: str) -> list[tuple[str, str]]:
+    """Project ideas for the role's area, most relevant first: ones that mention the missing skills or the role itself.
+
+    Ideas are kept per career area, so without this a Data Engineer would be offered the same first project as a
+    Data Scientist."""
+    terms = {k.split(" (")[0].split(" / ")[0].lower() for k in missing}
+    terms |= {w for w in re.findall(r"[a-z]+", role.lower()) if len(w) > 3}
+
+    def score(idea: tuple[str, str]) -> int:
+        text = " ".join(idea).lower()
+        return sum(1 for t in terms if re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", text))
+
+    return sorted(ideas, key=lambda idea: -score(idea))
+
+
 def resource_milestone(r: dict, skills: list[str], deliverable: str | None = None) -> Milestone:
     """A milestone for a course, certificate or community from the curated resource list."""
     return Milestone(
@@ -290,7 +320,7 @@ def deterministic_phases(profile: CVProfile, gap: GapAnalysis, prefs: Preference
     courses = [r for r in pool if r["type"] == "Course"]
     certs = [r for r in pool if r["type"] == "Certification"]
     community = [r for r in pool if r["type"] in ("Open Source", "Community / Event")]
-    ideas = PROJECT_IDEAS[domain]
+    ideas = rank_ideas(PROJECT_IDEAS[domain], missing, prefs.target_track)
     chunks = [missing[i :: len(frames)] for i in range(len(frames))]
     themes = [
         "Build your foundations",
@@ -412,6 +442,7 @@ async def agent4_curriculum(profile: CVProfile, gap: GapAnalysis, prefs: Prefere
             log.warning("Curriculum architect's plan rejected (%s), using the offline version", problem)
         except Exception as e:  # noqa: BLE001
             log.warning("Curriculum architect failed, using the offline version: %r", e)
+        record_fallback("curriculum")
     return deterministic_phases(profile, gap, prefs, frames), "cached"
 
 
@@ -422,7 +453,17 @@ async def pace():
         await asyncio.sleep(float(os.getenv("OFFLINE_STEP_DELAY", "1.3")))
 
 
+def postings_message(g_postings: list[JobPosting], l_postings: list[JobPosting], g_src: str, l_src: str) -> str:
+    live = (len(g_postings) if g_src == "live" else 0) + (len(l_postings) if l_src == "live" else 0)
+    if live == 0:
+        return "No job-search key set, so using built-in market data for this role"
+    if g_src == "live" and l_src == "live":
+        return f"Read {live} live job postings"
+    return f"Read {live} live job postings, plus built-in data where no live listings came back"
+
+
 async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
+    _fallbacks.set([])  # a fresh list per run; each request runs in its own task, so its own context
     where = prefs.country if prefs.country == "Anywhere" or prefs.city.lower().startswith("remote") else prefs.city
     await pace()
     yield {"type": "step", "step": 1, "status": "running", "message": "Reading your experience"}
@@ -435,7 +476,7 @@ async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
         global_jobs(prefs.target_track, prefs.target_level), local_jobs(prefs.target_track, prefs.target_level, prefs.country, prefs.city)
     )
     g_postings, l_postings = await asyncio.gather(agent2_scout(g_jobs, prefs, "Global"), agent2_scout(l_jobs, prefs, "Local"))
-    yield {"type": "step", "step": 2, "status": "done", "message": f"Read {len(g_postings) + len(l_postings)} job postings"}
+    yield {"type": "step", "step": 2, "status": "done", "message": postings_message(g_postings, l_postings, g_src, l_src)}
 
     await pace()
     yield {"type": "step", "step": 3, "status": "running", "message": "Comparing your skills with the market"}
@@ -466,7 +507,14 @@ async def run_pipeline(cv_text: str, prefs: Preferences) -> AsyncIterator[dict]:
             top_market_keywords=gap.keywords,
             estimated_cost=estimate_total(phases),
             skills_matched=len(have),
-            data_sources={"global_jobs": g_src, "local_jobs": l_src, "resources": r_src, "llm": llm_model() or "offline"},
+            data_sources={
+                "global_jobs": g_src,
+                "local_jobs": l_src,
+                "resources": r_src,
+                "llm": llm_model() or "offline",
+                # agents that fell back to the offline version this run, e.g. after a timeout or provider error
+                "llm_fallbacks": ", ".join(_fallbacks.get() or []) or "none",
+            },
         ),
         phases=phases,
     )

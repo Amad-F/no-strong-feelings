@@ -41,14 +41,16 @@ def extract_text(filename: str, data: bytes) -> str:
     name = (filename or "").lower()
     if name.endswith(".pdf"):
         from pypdf import PdfReader
-        from pypdf.errors import PdfReadError
 
         try:
             return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
-        except PdfReadError as e:
+        except Exception as e:  # noqa: BLE001 — pypdf raises several error types on damaged or encrypted files
             raise CVValidationError("That PDF couldn't be opened. If it's password-protected, export an unprotected copy.") from e
     if name.endswith(".docx"):
-        doc = Document(io.BytesIO(data))
+        try:
+            doc = Document(io.BytesIO(data))
+        except Exception as e:  # noqa: BLE001 — not a zip, or a zip without a Word document inside
+            raise CVValidationError("That Word file couldn't be opened. Try saving it again as .docx or exporting a PDF.") from e
         parts = [p.text for p in doc.paragraphs]
         for table in doc.tables:
             for row in table.rows:

@@ -101,6 +101,7 @@ ALL_GOOD = {"current_title": PROFILE, "postings": scout_answer, "keywords": GAP,
 async def test_all_four_agents_are_used_when_a_model_is_configured(use_model):
     use_model(ALL_GOOD)
     roadmap = await run()
+    assert roadmap.summary.data_sources["llm_fallbacks"] == "none"
     assert roadmap.summary.current_profile == "Mid-Level Backend Engineer"
     assert [k.keyword for k in roadmap.summary.top_market_keywords] == ["Python", "Kubernetes", "Terraform"]
     assert all(m.title == "Kubernetes basics" for p in roadmap.phases for m in p.milestones)
@@ -129,6 +130,8 @@ async def test_a_failing_provider_still_produces_a_full_plan(use_model):
     roadmap = await run()
     assert roadmap.phases
     assert roadmap.summary.current_profile == "Mid-Level Software Engineer"  # the offline profiler's reading
+    # the summary says which agents fell back, so a provider outage is visible in the output
+    assert set(roadmap.summary.data_sources["llm_fallbacks"].split(", ")) == {"profiler", "scouts", "gap", "curriculum"}
 
 
 @pytest.mark.anyio
@@ -138,6 +141,7 @@ async def test_a_plan_over_budget_is_replaced(use_model):
     total = sum(pipeline.cost_of(m.cost) for p in roadmap.phases for m in p.milestones)
     assert total <= 250
     assert all(m.title != "Kubernetes basics" for p in roadmap.phases for m in p.milestones)
+    assert roadmap.summary.data_sources["llm_fallbacks"] == "curriculum"
 
 
 @pytest.mark.anyio

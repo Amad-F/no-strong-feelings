@@ -1,4 +1,7 @@
-"""Live job + learning-resource search (SerpApi, Adzuna, Tavily) with cached fallback."""
+"""Live job + learning-resource search (SerpApi, Adzuna, Tavily) with cached fallback.
+
+Each market (global, local) is either fully live or fully built-in: if any live postings come back, only those
+are used, so the skill frequencies in the plan are never a mix of real adverts and generated ones."""
 
 import asyncio
 import logging
@@ -120,11 +123,10 @@ async def global_jobs(track: str, level: str, n: int = 20) -> tuple[list[dict], 
             _safe(_adzuna_jobs(c, q, "united kingdom", n=10)),
         )
     jobs = _dedupe([j for r in results for j in r])[:n]
-    source = "live"
-    if len(jobs) < n:
-        source = "live+cached" if jobs else "cached"
-        jobs += synthetic_jobs(track, level, "", "Remote / Global", n - len(jobs), seed=len(track) * 7 + len(level))
-    return jobs, source
+    if jobs:
+        # Live postings are never topped up with built-in ones, so skill frequencies come from real adverts only.
+        return jobs, "live"
+    return synthetic_jobs(track, level, "", "Remote / Global", n, seed=len(track) * 7 + len(level)), "cached"
 
 
 async def local_jobs(track: str, level: str, country: str, city: str, n: int = 10) -> tuple[list[dict], str]:
@@ -141,14 +143,11 @@ async def local_jobs(track: str, level: str, country: str, city: str, n: int = 1
             ]
         results = await asyncio.gather(*[_safe(x) for x in calls])
     jobs = _dedupe([j for r in results for j in r])[:n]
-    source = "live"
-    if len(jobs) < n:
-        source = "live+cached" if jobs else "cached"
-        label = "Remote" if country == "Anywhere" else (f"{country} (Remote)" if anywhere else loc)
-        jobs += synthetic_jobs(
-            track, level, "" if country == "Anywhere" else country, label, n - len(jobs), seed=len(loc) * 13 + len(track)
-        )
-    return jobs, source
+    if jobs:
+        return jobs, "live"
+    label = "Remote" if country == "Anywhere" else (f"{country} (Remote)" if anywhere else loc)
+    country_for_cache = "" if country == "Anywhere" else country
+    return synthetic_jobs(track, level, country_for_cache, label, n, seed=len(loc) * 13 + len(track)), "cached"
 
 
 async def tavily_resources(queries: list[str]) -> list[dict]:

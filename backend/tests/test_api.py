@@ -53,3 +53,10 @@ def test_malformed_preferences_get_a_422():
     r = client.post("/api/roadmap", data={"preferences": "{not json", "use_sample": "true"})
     assert r.status_code == 422
     assert "Invalid preferences" in r.json()["detail"]
+
+
+def test_missing_cv_is_a_validation_error_not_the_sample():
+    r = client.post("/api/roadmap", data={"preferences": "{}"})
+    events = _events(r)
+    assert events == [{"type": "validation_error", "message": events[0]["message"]}]
+    assert "upload your CV" in events[0]["message"]
